@@ -68,12 +68,61 @@ SUPPORTED_TIMEFRAMES = {
 }
 
 
+def _fetch_yahoo_chart_df(code: str, tf_key: str) -> pd.DataFrame:
+    """해외(미국) 종목의 분봉·일·주·월봉 데이터를 Yahoo Finance Chart API로 폴백 조회합니다."""
+    sym = str(code).strip().split(".")[0].upper()
+    yf_cfg = {
+        "minute1": ("1m", "1d", False),
+        "minute5": ("5m", "5d", False),
+        "minute10": ("5m", "5d", True),
+        "minute30": ("30m", "1mo", False),
+        "minute60": ("60m", "1mo", False),
+        "day": ("1d", "1y", False),
+        "week": ("1wk", "3y", False),
+        "month": ("1mo", "8y", False),
+    }
+    interval, rng, resample_10m = yf_cfg.get(tf_key, ("1d", "1y", False))
+    r = requests.get(
+        f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
+        params={"range": rng, "interval": interval},
+        headers={"User-Agent": NAVER_CHART_HEADERS["User-Agent"]},
+        timeout=10,
+    )
+    r.raise_for_status()
+    res = (r.json().get("chart", {}).get("result") or [None])[0]
+    if not res:
+        raise ValueError(f"'{code}'의 {tf_key} 차트 데이터가 제공되지 않습니다.")
+    ts_list = res.get("timestamp") or []
+    quote = (res.get("indicators", {}).get("quote") or [{}])[0]
+    if not ts_list:
+        raise ValueError(f"'{code}'의 {tf_key} 차트 데이터가 비어 있습니다.")
+
+    df = pd.DataFrame({
+        "Date": pd.to_datetime(ts_list, unit="s", utc=True).tz_convert("Asia/Seoul").tz_localize(None),
+        "Open": quote.get("open"),
+        "High": quote.get("high"),
+        "Low": quote.get("low"),
+        "Close": quote.get("close"),
+        "Volume": quote.get("volume"),
+    }).set_index("Date").sort_index()
+    df = df.dropna(subset=["Close"])
+    if resample_10m and not df.empty:
+        df = df.resample("10min").agg({
+            "Open": "first",
+            "High": "max",
+            "Low": "min",
+            "Close": "last",
+            "Volume": "sum",
+        }).dropna(subset=["Close"])
+    return df
+
+
 def fetch_naver_chart_with_indicators(
     code: str,
     timeframe: str = "day",
     is_foreign: bool = None,
 ) -> dict:
-    """네이버 증권 차트 API에서 분봉(1/5/10/30/60분)·일·주·월봉 OHLCV와 MA/볼린저/RSI/MACD를 계산합니다."""
+    """네이버 증권 차트 API(해외 분봉 등은 Yahoo Finance 폴백)에서 OHLCV와 32종+ 지표를 계산합니다."""
     cleaned_code = str(code).strip()
     if is_foreign is None:
         is_foreign = not (cleaned_code.isdigit() and len(cleaned_code) == 6)
@@ -94,43 +143,48 @@ def fetch_naver_chart_with_indicators(
         }
 
     logger.info("[NAVER-CHART] 타임프레임 조회 (code=%s, tf=%s, foreign=%s)", cleaned_code, tf_key, is_foreign)
-    resp = requests.get(url, params=params, headers=NAVER_CHART_HEADERS, timeout=10)
-    if resp.status_code != 200:
-        raise RuntimeError(f"네이버 차트 API 호출 실패 (HTTP {resp.status_code})")
+    rows = []
+    try:
+        resp = requests.get(url, params=params, headers=NAVER_CHART_HEADERS, timeout=10)
+        if resp.status_code == 200:
+            rows = resp.json()
+    except Exception as e:
+        logger.warning("[NAVER-CHART] 네이버 차트 조회 예외 (%s): %s", cleaned_code, e)
 
-    rows = resp.json()
-    if not isinstance(rows, list) or len(rows) == 0:
+    if isinstance(rows, list) and len(rows) > 0:
+        df = pd.DataFrame(rows)
+        if is_minute:
+            df["Date"] = pd.to_datetime(df["localDateTime"], format="%Y%m%d%H%M%S")
+            df = df.rename(columns={
+                "openPrice": "Open",
+                "highPrice": "High",
+                "lowPrice": "Low",
+                "currentPrice": "Close",
+                "accumulatedTradingVolume": "Volume",
+            })
+        else:
+            df["Date"] = pd.to_datetime(df["localDate"], format="%Y%m%d")
+            df = df.rename(columns={
+                "openPrice": "Open",
+                "highPrice": "High",
+                "lowPrice": "Low",
+                "closePrice": "Close",
+                "accumulatedTradingVolume": "Volume",
+            })
+        df = df.set_index("Date").sort_index()
+        df = df[~df.index.duplicated(keep="last")]
+        for col in ("Open", "High", "Low", "Close", "Volume"):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+        df = df.dropna(subset=["Close"])
+    elif is_foreign:
+        logger.info("[YAHOO-CHART] 해외 종목 %s(%s) 차트 Yahoo Finance 폴백 조회", cleaned_code, tf_key)
+        df = _fetch_yahoo_chart_df(cleaned_code, tf_key)
+    else:
         raise ValueError(f"'{cleaned_code}'의 {tf_key} 차트 데이터가 현재 제공되지 않습니다.")
 
-    df = pd.DataFrame(rows)
-    if is_minute:
-        # localDateTime: YYYYMMDDHHMMSS -> KST를 차트에 그대로 표시하기 위해 UTC 기준 timestamp로 변환
-        dt_series = pd.to_datetime(df["localDateTime"], format="%Y%m%d%H%M%S")
-        df["Date"] = dt_series
-        df = df.rename(columns={
-            "openPrice": "Open",
-            "highPrice": "High",
-            "lowPrice": "Low",
-            "currentPrice": "Close",
-            "accumulatedTradingVolume": "Volume",
-        })
-    else:
-        df["Date"] = pd.to_datetime(df["localDate"], format="%Y%m%d")
-        df = df.rename(columns={
-            "openPrice": "Open",
-            "highPrice": "High",
-            "lowPrice": "Low",
-            "closePrice": "Close",
-            "accumulatedTradingVolume": "Volume",
-        })
-
-    df = df.set_index("Date").sort_index()
-    # 중복 시간 제거
-    df = df[~df.index.duplicated(keep="last")]
-    for col in ("Open", "High", "Low", "Close", "Volume"):
-        if col in df.columns:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["Close"])
+    if df.empty:
+        raise ValueError(f"'{cleaned_code}'의 {tf_key} 차트 데이터가 현재 제공되지 않습니다.")
 
     price_dec = 2 if is_foreign else 0
     return compute_tv_indicators_from_df(
@@ -319,8 +373,11 @@ def compute_tv_indicators_from_df(
 
     def _tv_time(ts):
         if is_minute:
-            # LightweightCharts는 epoch seconds를 UTC로 표시하므로 KST 시각 그대로 보이도록 정수 변환
-            return int(ts.timestamp()) + (9 * 3600)
+            # LightweightCharts는 epoch seconds를 UTC로 표시하므로 KST 벽시계 시각을 그대로 UTC epoch로 변환
+            t = pd.Timestamp(ts)
+            if t.tzinfo is not None:
+                t = t.tz_convert("Asia/Seoul").tz_localize(None)
+            return int(t.timestamp())
         return ts.strftime("%Y-%m-%d")
 
     times = [_tv_time(idx) for idx in view.index]
@@ -445,8 +502,9 @@ def calculate_basic_stats(df: pd.DataFrame) -> dict:
     drawdown = (close / cum_max - 1.0) * 100.0
     mdd = drawdown.min()
 
+    latest_val = float(close.iloc[-1])
     stats = {
-        "latest_close": int(round(close.iloc[-1])),
+        "latest_close": round(latest_val, 2) if latest_val < 1000 or not float(latest_val).is_integer() else int(round(latest_val)),
         "trading_days": int(len(close)),
         "total_return_pct": round(float(total_return), 2),
         "annual_return_pct": round(float(annual_return), 2),
@@ -488,7 +546,13 @@ def calculate_rebalancing_portfolio(
     price_series = {}
     asset_summaries = []
     for code in unique_codes:
-        df = fetch_price_history(code, days=365)
+        is_foreign = not (code.isdigit() and len(code) == 6)
+        try:
+            df = fetch_naver_chart_history(code, is_foreign=is_foreign, days=365)
+        except Exception as naver_err:
+            logger.warning("[REBALANCE] 네이버 차트 조회 실패, FDR fallback 시도 (%s): %s", code, naver_err)
+            fdr_code = code.split(".")[0] if is_foreign else code
+            df = fetch_price_history(fdr_code, days=365)
         stats = calculate_basic_stats(df)
         name = _resolve_stock_name(code)
         price_series[code] = df["Close"].astype(float)
@@ -589,6 +653,7 @@ def calculate_technical_indicators(
     days: int = 365,
     display_days: int = 120,
     is_foreign: bool = None,
+    known_name: str = None,
 ) -> dict:
     """네이버 차트 API(우선) 또는 FDR로 주가를 받아 MA, RSI, MACD, 볼린저밴드 및 캔들 OHLCV를 계산합니다."""
     cleaned_code = str(code).strip()
@@ -602,7 +667,7 @@ def calculate_technical_indicators(
         fdr_code = cleaned_code.split(".")[0] if is_foreign else cleaned_code
         df = fetch_price_history(fdr_code, days=days)
 
-    name = _resolve_stock_name(cleaned_code)
+    name = known_name or _resolve_stock_name(cleaned_code)
     close = df["Close"].astype(float)
     price_dec = 2 if is_foreign else 0
 

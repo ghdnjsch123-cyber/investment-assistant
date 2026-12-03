@@ -178,7 +178,7 @@ def resolve_coin_market(query: str) -> dict[str, str]:
 
 
 def _fetch_usd_krw_rate() -> float:
-    """실시간 원/달러 환율 조회 (실패 시 1400.0 폴백)."""
+    """실시간 원/달러 환율 조회 (Yahoo Finance -> 네이버 환율 -> 1400.0 폴백)."""
     try:
         resp = requests.get(
             "https://query1.finance.yahoo.com/v8/finance/chart/KRW=X",
@@ -189,6 +189,21 @@ def _fetch_usd_krw_rate() -> float:
         if resp.ok:
             meta = resp.json()["chart"]["result"][0]["meta"]
             rate = float(meta.get("regularMarketPrice") or 0)
+            if rate > 500:
+                return rate
+    except Exception:
+        pass
+    try:
+        resp = requests.get(
+            "https://m.stock.naver.com/front-api/marketIndex/productDetail",
+            params={"category": "exchange", "reutersCode": "FX_USDKRW"},
+            headers={**_HEADERS, "Referer": "https://stock.naver.com/"},
+            timeout=5,
+        )
+        if resp.ok:
+            data = (resp.json() or {}).get("result") or {}
+            raw_price = str(data.get("closePrice") or "").replace(",", "")
+            rate = float(raw_price) if raw_price else 0.0
             if rate > 500:
                 return rate
     except Exception:
@@ -1070,7 +1085,7 @@ def _summarize_technical(tv_chart: dict[str, Any]) -> dict[str, Any]:
     ma60 = _last_val("ma60")
     rsi14 = _last_val("rsi14")
     macd_hist = _last_val("macd_hist")
-    adx14 = _last_val("adx14")
+    adx14 = _last_val("adx")
     bb_upper = _last_val("bb_upper")
     bb_lower = _last_val("bb_lower")
 

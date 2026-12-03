@@ -65,7 +65,16 @@ def ask_dify_chatbot(
     if not query or not str(query).strip():
         raise ValueError("질문 내용이 비어 있습니다.")
 
-    api_key = _get_dify_api_key(bot_type)
+    clean_query = str(query).strip()
+
+    try:
+        api_key = _get_dify_api_key(bot_type)
+    except ValueError:
+        fb = _fallback_gemini(clean_query)
+        if fb:
+            return fb
+        raise
+
     base_url = os.getenv("DIFY_BASE_URL", "https://api.dify.ai/v1").rstrip("/")
     url = f"{base_url}/chat-messages"
 
@@ -75,7 +84,7 @@ def ask_dify_chatbot(
     }
     payload = {
         "inputs": inputs or {},
-        "query": str(query).strip(),
+        "query": clean_query,
         "response_mode": "blocking",
         "conversation_id": conversation_id or "",
         "user": user_id,
@@ -96,17 +105,29 @@ def ask_dify_chatbot(
             if attempt == 0:
                 time.sleep(1.5)
                 continue
-            fb = _fallback_gemini(str(query).strip())
+            fb = _fallback_gemini(clean_query)
             if fb:
                 return fb
             raise TimeoutError("Dify 챗봇 응답 시간이 초과되었습니다. 잠시 후 다시 시도해 주세요.") from e
         except requests.RequestException as e:
+            fb = _fallback_gemini(clean_query)
+            if fb:
+                return fb
             raise ConnectionError(f"Dify API 서버에 연결할 수 없습니다: {e}") from e
 
         if resp.status_code == 200:
             break
         if resp.status_code in (401, 403):
+            fb = _fallback_gemini(clean_query)
+            if fb:
+                return fb
             raise PermissionError("Dify API Key가 유효하지 않거나 접근 권한이 없습니다.")
+
+        # conversation_id가 만료/유효하지 않아 400/404가 발생하면 새 대화로 1회 재시도
+        if resp.status_code in (400, 404) and payload.get("conversation_id") and attempt == 0:
+            logger.warning("[DIFY] conversation_id 만료/오류 감지, 새 대화로 재시도 (HTTP %s)", resp.status_code)
+            payload["conversation_id"] = ""
+            continue
 
         try:
             last_detail = resp.json().get("message", "")
@@ -123,13 +144,9 @@ def ask_dify_chatbot(
         break
 
     if resp is None or resp.status_code != 200:
-        is_transient = (resp is not None and resp.status_code in (429, 502, 503, 504)) or any(
-            kw in last_detail.lower() for kw in ("high demand", "overloaded", "rate limit", "temporarily", "try again")
-        )
-        if is_transient:
-            fb = _fallback_gemini(str(query).strip())
-            if fb:
-                return fb
+        fb = _fallback_gemini(clean_query)
+        if fb:
+            return fb
         if resp is not None and resp.status_code == 429:
             raise RuntimeError("Dify API 호출 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.")
         code = resp.status_code if resp is not None else 500

@@ -16,6 +16,14 @@ document.addEventListener("DOMContentLoaded", () => {
     return `${eok.toLocaleString("ko-KR")}억`;
   };
 
+  const escapeHtml = (str) =>
+    String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
   const healthStatusEl = document.getElementById("healthStatus");
 
   // 서버 상태 점검 (/health)
@@ -87,7 +95,8 @@ document.addEventListener("DOMContentLoaded", () => {
       if (rate !== null && rate !== undefined) {
         const sign = rate > 0 ? "▲" : rate < 0 ? "▼" : "";
         const plus = rate > 0 ? "+" : "";
-        changeBadge.textContent = `${sign} ${formatNumber(Math.abs(diff), "원")} (${plus}${rate}%)`;
+        const diffText = diff !== null && diff !== undefined ? `${formatNumber(Math.abs(diff), "원")} ` : "";
+        changeBadge.textContent = `${sign} ${diffText}(${plus}${rate}%)`;
         changeBadge.className = `change-badge ${rate > 0 ? "up" : rate < 0 ? "down" : "flat"}`;
       } else {
         changeBadge.textContent = "-";
@@ -318,7 +327,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const t1TvChartContainer = document.getElementById("t1TvChartContainer");
   const t1TvNotice = document.getElementById("t1TvNotice");
   const t1TvSubchartsArea = document.getElementById("t1TvSubchartsArea");
-  const tvTfBtns = document.querySelectorAll(".tv-tf-btn");
+  const tvTfBtns = document.querySelectorAll("#t1TfGroup .tv-tf-btn");
   const tvIndSearchInput = document.getElementById("tvIndSearchInput");
   const tvIndSearchList = document.getElementById("tvIndSearchList");
   const tvActiveIndTags = document.getElementById("tvActiveIndTags");
@@ -335,10 +344,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const t1QuestionInput = document.getElementById("t1QuestionInput");
   const t1SendBtn = document.getElementById("t1SendBtn");
   const t1ResetBtn = document.getElementById("t1ResetBtn");
-  const qqBtns = document.querySelectorAll(".qq-btn");
+  const qqBtns = document.querySelectorAll("#tab1 .qq-btn");
 
   let t1ConversationId = "";
   let t1LastCode = "";
+  let t1HasReport = false;
   let t1PriceChartInst = null;
   let t1SecondChartInst = null;
   let t1TvChartInst = null;
@@ -426,6 +436,7 @@ document.addEventListener("DOMContentLoaded", () => {
   ) {
     t1ConversationId = "";
     t1LastCode = "";
+    t1HasReport = false;
     t1ChatMessages.innerHTML = "";
     appendChatBubble(t1ChatMessages, "bot", notice);
     t1ReportSection.classList.add("hidden");
@@ -1269,10 +1280,12 @@ document.addEventListener("DOMContentLoaded", () => {
     if (isInitial || (t1LastCode && t1LastCode !== codeOrName)) {
       t1ConversationId = "";
       if (isInitial) {
+        t1HasReport = false;
         t1ChatMessages.innerHTML = "";
         t1ReportSection.classList.add("hidden");
         t1TradingViewCard.classList.add("hidden");
         t1ReportBody.innerHTML = "";
+        t1ReportBody.classList.remove("hidden");
         t1ContextBar.classList.add("hidden");
         t1SummaryCard.classList.add("hidden");
         t1TechStrip.classList.add("hidden");
@@ -1306,15 +1319,17 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!res.ok) throw new Error(data.error || "분석 요청에 실패했습니다.");
 
       t1ConversationId = data.conversation_id || t1ConversationId;
-      const resolvedCode = data.stock_data?.code || codeOrName;
+      const resolvedCode = data.stock_data?.code || t1LastCode || codeOrName;
       t1LastCode = resolvedCode;
       if (data.stock_data?.code) {
         t1CodeInput.value = resolvedCode;
       }
 
       if (isInitial) {
+        t1ReportBody.classList.remove("hidden");
         setBotFormattedContent(t1ReportBody, data.answer || "응답이 비어 있습니다.");
         t1ReportSection.classList.remove("hidden");
+        t1HasReport = true;
         appendChatBubble(
           t1ChatMessages,
           "bot",
@@ -1323,6 +1338,12 @@ document.addEventListener("DOMContentLoaded", () => {
       } else if (thinkingBubble) {
         setBotFormattedContent(thinkingBubble, data.answer || "응답이 비어 있습니다.");
         t1ChatMessages.scrollTop = t1ChatMessages.scrollHeight;
+        if (data.stock_data) {
+          if (!t1HasReport && !t1ReportBody.textContent.trim()) {
+            t1ReportBody.classList.add("hidden");
+          }
+          t1ReportSection.classList.remove("hidden");
+        }
       }
 
       if (data.stock_data) {
@@ -1346,8 +1367,10 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } catch (err) {
       if (thinkingBubble) thinkingBubble.textContent = `오류: ${err.message}`;
-      t1ErrorBox.textContent = err.message;
-      t1ErrorBox.classList.remove("hidden");
+      if (isInitial) {
+        t1ErrorBox.textContent = err.message;
+        t1ErrorBox.classList.remove("hidden");
+      }
       console.error(`[ERROR]      요청 또는 렌더링 중 오류 발생 (${err.message})`);
     } finally {
       t1LoadingBox.classList.add("hidden");
@@ -1380,7 +1403,7 @@ document.addEventListener("DOMContentLoaded", () => {
         items.forEach((item) => {
           const li = document.createElement("li");
           li.className = "autocomplete-item";
-          li.innerHTML = `<span class="ac-name">${item.name}</span><span class="ac-meta">${item.code} · ${item.type}</span>`;
+          li.innerHTML = `<span class="ac-name">${escapeHtml(item.name)}</span><span class="ac-meta">${escapeHtml(item.code)} · ${escapeHtml(item.type)}</span>`;
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
             t1CodeInput.value = item.code;
@@ -1424,7 +1447,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const question = t1QuestionInput.value.trim();
     if (!question) return;
     t1QuestionInput.value = "";
-    sendTab1Request(code, question, !t1ConversationId);
+    sendTab1Request(code, question, false);
   });
 
   // 4) 초보자용 원클릭 추천 질문 버튼
@@ -1433,7 +1456,7 @@ document.addEventListener("DOMContentLoaded", () => {
       const code = t1CodeInput.value.trim();
       const question = btn.dataset.q;
       if (!question) return;
-      sendTab1Request(code, question, !t1ConversationId);
+      sendTab1Request(code, question, false);
     });
   });
 
@@ -1818,6 +1841,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let t4ConversationId = "";
   let t4LastMarket = "";
+  let t4HasReport = false;
   let t4CurrentMeta = null;
   let t4CurrentChartData = null;
   let t4CurrentTf = "day";
@@ -1846,11 +1870,13 @@ document.addEventListener("DOMContentLoaded", () => {
   ) {
     t4ConversationId = "";
     t4LastMarket = "";
+    t4HasReport = false;
     t4ChatMessages.innerHTML = "";
     appendChatBubble(t4ChatMessages, "bot", notice);
     t4ReportSection.classList.add("hidden");
     t4TradingViewCard.classList.add("hidden");
     t4ReportBody.innerHTML = "";
+    t4ReportBody.classList.remove("hidden");
     t4ContextBar.classList.add("hidden");
     t4SummaryCard.classList.add("hidden");
     document.getElementById("t4LiquidationCard")?.classList.add("hidden");
@@ -2457,14 +2483,16 @@ document.addEventListener("DOMContentLoaded", () => {
     if (isInitial || (t4LastMarket && t4LastMarket !== query)) {
       t4ConversationId = "";
       if (isInitial) {
+        t4HasReport = false;
         t4ChatMessages.innerHTML = "";
         t4ReportSection.classList.add("hidden");
         t4TradingViewCard.classList.add("hidden");
         t4ReportBody.innerHTML = "";
+        t4ReportBody.classList.remove("hidden");
         t4ContextBar.classList.add("hidden");
         t4SummaryCard.classList.add("hidden");
-    document.getElementById("t4LiquidationCard")?.classList.add("hidden");
-    document.getElementById("t4UsMacroCard")?.classList.add("hidden");
+        document.getElementById("t4LiquidationCard")?.classList.add("hidden");
+        document.getElementById("t4UsMacroCard")?.classList.add("hidden");
       }
     }
 
@@ -2490,14 +2518,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
       t4ConversationId = data.conversation_id || t4ConversationId;
       const cInfo = data.coin_data?.coin_info || {};
-      const resolvedMkt = cInfo.usdt_symbol || query;
+      const resolvedMkt = cInfo.usdt_symbol || t4LastMarket || query;
       const resolvedName = cInfo.korean_name || cInfo.symbol || resolvedMkt;
       t4LastMarket = resolvedMkt;
       if (cInfo.usdt_symbol) t4MarketInput.value = resolvedMkt;
 
       if (isInitial) {
+        t4ReportBody.classList.remove("hidden");
         setBotFormattedContent(t4ReportBody, data.answer || "응답이 비어 있습니다.");
         t4ReportSection.classList.remove("hidden");
+        t4HasReport = true;
         appendChatBubble(
           t4ChatMessages,
           "bot",
@@ -2506,6 +2536,12 @@ document.addEventListener("DOMContentLoaded", () => {
       } else if (thinkingBubble) {
         setBotFormattedContent(thinkingBubble, data.answer || "응답이 비어 있습니다.");
         t4ChatMessages.scrollTop = t4ChatMessages.scrollHeight;
+        if (data.coin_data) {
+          if (!t4HasReport && !t4ReportBody.textContent.trim()) {
+            t4ReportBody.classList.add("hidden");
+          }
+          t4ReportSection.classList.remove("hidden");
+        }
       }
 
       if (data.coin_data) {
@@ -2521,8 +2557,10 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } catch (err) {
       if (thinkingBubble) thinkingBubble.textContent = `오류: ${err.message}`;
-      t4ErrorBox.textContent = err.message;
-      t4ErrorBox.classList.remove("hidden");
+      if (isInitial) {
+        t4ErrorBox.textContent = err.message;
+        t4ErrorBox.classList.remove("hidden");
+      }
       console.error(`[ERROR]      코인 분석 오류 (${err.message})`);
     } finally {
       t4LoadingBox.classList.add("hidden");
@@ -2548,7 +2586,7 @@ document.addEventListener("DOMContentLoaded", () => {
         items.forEach((item) => {
           const li = document.createElement("li");
           li.className = "autocomplete-item";
-          li.innerHTML = `<span class="ac-name">${item.korean_name} (${item.symbol})</span><span class="ac-meta">${item.market}</span>`;
+          li.innerHTML = `<span class="ac-name">${escapeHtml(item.korean_name)} (${escapeHtml(item.symbol)})</span><span class="ac-meta">${escapeHtml(item.market)}</span>`;
           li.addEventListener("mousedown", (e) => {
             e.preventDefault();
             t4MarketInput.value = item.market;
@@ -2582,13 +2620,13 @@ document.addEventListener("DOMContentLoaded", () => {
     const q = t4QuestionInput.value.trim();
     if (!q) return;
     t4QuestionInput.value = "";
-    sendTab4Request(t4MarketInput.value.trim(), q, !t4ConversationId);
+    sendTab4Request(t4MarketInput.value.trim(), q, false);
   });
 
   t4QqBtns.forEach((btn) => {
     btn.addEventListener("click", () => {
       const q = btn.dataset.q;
-      if (q) sendTab4Request(t4MarketInput.value.trim(), q, !t4ConversationId);
+      if (q) sendTab4Request(t4MarketInput.value.trim(), q, false);
     });
   });
 
@@ -2843,6 +2881,16 @@ document.addEventListener("DOMContentLoaded", () => {
     setTimeout(() => loadAndRenderT4Heatmap(false), 60);
   });
   window.addEventListener("resize", () => {
+    if (t1TvChartInst && t1TvChartContainer?.clientWidth) {
+      const w1 = t1TvChartContainer.clientWidth;
+      t1TvChartInst.applyOptions({ width: w1 });
+      t1TvSubChartInsts.forEach((sub) => sub.applyOptions({ width: w1 }));
+    }
+    if (t4TvChartInst && t4TvChartContainer?.clientWidth) {
+      const w4 = t4TvChartContainer.clientWidth;
+      t4TvChartInst.applyOptions({ width: w4 });
+      t4TvSubChartInsts.forEach((sub) => sub.applyOptions({ width: w4 }));
+    }
     if (document.getElementById("tab4")?.classList.contains("active") && t4HeatmapItems.length) {
       renderT4Heatmap();
     }

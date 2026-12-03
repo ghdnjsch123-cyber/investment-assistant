@@ -1,11 +1,17 @@
 import os
 import re
 import logging
+import urllib.parse
+import xml.etree.ElementTree as ET
 import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
-load_dotenv()
+_ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+if os.path.exists(_ENV_PATH):
+    load_dotenv(_ENV_PATH, override=True)
+else:
+    load_dotenv()
 
 logger = logging.getLogger("StockAssistant")
 
@@ -350,14 +356,40 @@ def fetch_financials(code: str) -> list:
     return financials
 
 
+def _fetch_google_news_rss(stock_name: str, limit: int = 5) -> list:
+    """Serper API 키가 없거나 실패할 때 Google News RSS로 최신 관련 뉴스를 수집합니다."""
+    encoded = urllib.parse.quote(stock_name)
+    url = f"https://news.google.com/rss/search?q={encoded}&hl=ko&gl=KR&ceid=KR:ko"
+    resp = requests.get(url, headers=DEFAULT_HEADERS, timeout=7)
+    resp.raise_for_status()
+    root = ET.fromstring(resp.text)
+    articles = []
+    for item in root.findall(".//item")[:limit]:
+        title = (item.findtext("title") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        pub_date = (item.findtext("pubDate") or "").strip()
+        source_el = item.find("source")
+        source = source_el.text.strip() if source_el is not None and source_el.text else "Google News"
+        if title:
+            articles.append({
+                "title": title,
+                "link": link,
+                "snippet": "",
+                "date": pub_date,
+                "source": source,
+            })
+    return articles
+
+
 def fetch_news(stock_name: str, limit: int = 5) -> list:
-    """파싱된 공식 종목명을 검색어로 Serper News API를 호출하여 최신 관련 뉴스를 수집합니다."""
+    """파싱된 공식 종목명을 검색어로 Serper News API를 호출하고, 실패/미설정 시 Google News RSS로 폴백합니다."""
     if not stock_name:
         raise ValueError("종목명이 없어 뉴스를 검색할 수 없습니다.")
 
     api_key = os.getenv("SERPER_API_KEY", "").strip()
-    if not api_key or api_key == "your_serper_api_key_here":
-        raise ValueError("SERPER_API_KEY가 설정되지 않았습니다. .env 파일을 확인해 주세요.")
+    if not api_key or api_key.startswith("your_"):
+        logger.info("[NEWS-FALLBACK] SERPER_API_KEY 미설정 - Google News RSS로 수집 (query=%s)", stock_name)
+        return _fetch_google_news_rss(stock_name, limit=limit)
 
     url = "https://google.serper.dev/news"
     headers = {
@@ -375,20 +407,12 @@ def fetch_news(stock_name: str, limit: int = 5) -> list:
 
     try:
         resp = requests.post(url, headers=headers, json=payload, timeout=10)
-    except requests.Timeout as e:
-        raise TimeoutError("Serper News API 응답 시간이 초과되었습니다.") from e
-    except requests.RequestException as e:
-        raise ConnectionError(f"Serper News API 연결에 실패했습니다: {e}") from e
-
-    if resp.status_code in (401, 403):
-        raise PermissionError("Serper API Key가 유효하지 않거나 권한이 없습니다.")
-    if resp.status_code != 200:
-        raise RuntimeError(f"Serper News API 호출 실패 (HTTP {resp.status_code})")
-
-    try:
+        if resp.status_code != 200:
+            raise RuntimeError(f"Serper News API 호출 실패 (HTTP {resp.status_code})")
         data = resp.json()
-    except ValueError as e:
-        raise ValueError("Serper News API 응답을 JSON으로 변환하는 데 실패했습니다.") from e
+    except Exception as e:
+        logger.warning("[NEWS-FALLBACK] Serper 뉴스 조회 실패 (%s) - Google News RSS로 폴백", e)
+        return _fetch_google_news_rss(stock_name, limit=limit)
 
     raw_news = data.get("news", [])[:limit]
     articles = []
